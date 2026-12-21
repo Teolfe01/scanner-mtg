@@ -148,8 +148,41 @@ async function installExe(version) {
 }
 ipcMain.handle("exe-update-check", () => checkExeUpdate(true));
 ipcMain.handle("exe-version", () => app.getVersion());
+// ===== Instalar no computador =====
+// O .exe rodando do Google Drive (G:\My Drive…) ou dos Downloads faz o atalho fixado sumir: quando o Drive ainda não montou
+// (ou o arquivo está só na nuvem), o Windows acha o atalho quebrado e tira da barra/Iniciar. Então o app se copia para uma
+// pasta fixa no disco local e passa a abrir de lá (atalhos e atualizações apontam para essa cópia).
+const os = require("os");
+function localInstallDir() {
+  const dt = path.join(os.homedir(), "Documents", "DT_APPS");
+  if (fs.existsSync(dt)) return path.join(dt, "BibliotecaMTG");
+  return path.join(process.env.LOCALAPPDATA || path.join(os.homedir(), "AppData", "Local"), "Programs", "Biblioteca MTG");
+}
+function runsFromUnsafePlace(p) {
+  const sys = (process.env.SystemDrive || "C:").toUpperCase();
+  const up = p.toUpperCase();
+  return !up.startsWith(sys + "\\") || /\\(MY DRIVE|MEU DRIVE|GOOGLE DRIVE|ONEDRIVE[^\\]*|DROPBOX|DOWNLOADS|TEMP)\\/.test(up);
+}
+async function maybeInstallLocal() {
+  if (process.platform !== "win32" || !process.env.PORTABLE_EXECUTABLE_FILE) return false;
+  const dir = localInstallDir(), dest = path.join(dir, "BibliotecaMTG.exe");
+  if (path.resolve(REAL_EXE).toLowerCase() === path.resolve(dest).toLowerCase() || !runsFromUnsafePlace(REAL_EXE)) return false;
+  const r = await dialog.showMessageBox(win, { type: "question", buttons: ["Instalar neste computador", "Agora não"], defaultId: 0, cancelId: 1, title: "Biblioteca MTG",
+    message: "Instalar o app neste computador?", detail: `O app está abrindo de ${path.dirname(REAL_EXE)}. Rodando do Google Drive ou dos Downloads, o Windows às vezes tira o atalho da barra de tarefas e do Iniciar.\n\nVou copiar para ${dir} e criar os atalhos de lá. Depois é só fixar de novo uma vez.` });
+  if (r.response !== 0) return false;
+  try {
+    fs.mkdirSync(dir, { recursive: true }); fs.copyFileSync(REAL_EXE, dest);
+    const opts = { target: dest, cwd: dir, icon: ICON, iconIndex: 0, appUserModelId: APP_ID, description: "Biblioteca MTG" };
+    const ad = app.getPath("appData");
+    for (const lnk of [path.join(ad, "Microsoft", "Windows", "Start Menu", "Programs", "Biblioteca MTG.lnk"), path.join(app.getPath("desktop"), "Biblioteca MTG.lnk")]) { try { shell.writeShortcutLink(lnk, fs.existsSync(lnk) ? "replace" : "create", opts); } catch (e) { log("atalho", lnk, e); } }
+    log("instalado em", dest);
+    require("child_process").spawn(dest, [], { detached: true, stdio: "ignore", cwd: dir }).unref();
+    app.quit(); return true;
+  } catch (e) { log("instalar falhou", e); dialog.showMessageBox(win, { type: "warning", title: "Biblioteca MTG", message: "Não consegui instalar.", detail: String(e.message || e) }); return false; }
+}
 app.whenReady().then(() => {
   setTimeout(fixShortcuts, 3000);
+  setTimeout(() => maybeInstallLocal().catch(e => log("instalar", e)), 2500);
   setTimeout(() => checkExeUpdate(false), 8000); setInterval(() => checkExeUpdate(false), 6 * 3600e3);
   // câmera (webcam no scanner) e microfone (comandos de voz) só para o app
   log("pronto");
